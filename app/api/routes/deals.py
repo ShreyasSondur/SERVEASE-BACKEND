@@ -25,7 +25,7 @@ def list_deals(
     query = db.query(Deal).options(
         joinedload(Deal.city),
         joinedload(Deal.category),
-        joinedload(Deal.partner)
+        joinedload(Deal.partner).joinedload(PartnerProfile.user)
     ).join(PartnerProfile).filter(
         Deal.is_active == True,
         Deal.is_deleted == False,
@@ -161,7 +161,7 @@ def get_deal(
     deal = db.query(Deal).options(
         joinedload(Deal.city),
         joinedload(Deal.category),
-        joinedload(Deal.partner)
+        joinedload(Deal.partner).joinedload(PartnerProfile.user)
     ).filter(Deal.id == deal_id, Deal.is_deleted == False).first()
     if not deal:
         raise HTTPException(status_code=404, detail="Deal not found.")

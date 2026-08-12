@@ -1,6 +1,6 @@
 import time
 from typing import List
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status, Response
 from sqlalchemy.orm import Session
 from app.api.dependencies import get_db, get_current_active_admin
 from app.models.ads import AdConfig
@@ -13,17 +13,24 @@ _ADS_TIMESTAMP = 0
 _ADS_TTL = 300  # 5 minutes
 
 @router.get("/", response_model=List[AdConfigResponse])
-def get_ads(db: Session = Depends(get_db)):
+def get_ads(response: Response, db: Session = Depends(get_db)):
     """
     Get all ad configurations.
     """
+    start = time.perf_counter()
     global _ADS_CACHE, _ADS_TIMESTAMP
+    response.headers["Cache-Control"] = "public, max-age=3600, s-maxage=86400, stale-while-revalidate=86400"
+
     if _ADS_CACHE is not None and (time.time() - _ADS_TIMESTAMP < _ADS_TTL):
+        dur = (time.perf_counter() - start) * 1000
+        response.headers["Server-Timing"] = f"cache;desc=\"Cache hit\", total;dur={dur:.2f};desc=\"Total Server Time\""
         return _ADS_CACHE
 
     ads = db.query(AdConfig).all()
     _ADS_CACHE = ads
     _ADS_TIMESTAMP = time.time()
+    dur = (time.perf_counter() - start) * 1000
+    response.headers["Server-Timing"] = f"cache;desc=\"Cache miss\", total;dur={dur:.2f};desc=\"Total Server Time\""
     return ads
 
 @router.patch("/{position}", response_model=AdConfigResponse)

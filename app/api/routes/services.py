@@ -20,7 +20,7 @@ def list_services(
     services = db.query(Service).options(
         joinedload(Service.city),
         joinedload(Service.category),
-        joinedload(Service.partner)
+        joinedload(Service.partner).joinedload(PartnerProfile.user)
     ).join(PartnerProfile).filter(
         Service.is_active == True,
         Service.is_deleted == False,
@@ -118,7 +118,7 @@ def get_service(
     service = db.query(Service).options(
         joinedload(Service.city),
         joinedload(Service.category),
-        joinedload(Service.partner)
+        joinedload(Service.partner).joinedload(PartnerProfile.user)
     ).filter(Service.id == service_id, Service.is_deleted == False).first()
     if not service:
         raise HTTPException(status_code=404, detail="Service not found.")

@@ -1,5 +1,6 @@
+import time
 from typing import List, Optional
-from fastapi import APIRouter, Depends, Request, BackgroundTasks
+from fastapi import APIRouter, Depends, Request, Response, BackgroundTasks
 from sqlalchemy.orm import Session, joinedload
 from app.api.dependencies import get_db, get_current_user_optional
 from app.db.session import SessionLocal
@@ -46,6 +47,7 @@ def log_search_background(
 @router.get("/", response_model=PaginatedServiceResponse)
 def search_services(
     request: Request,
+    response: Response,
     background_tasks: BackgroundTasks,
     emirate_id: Optional[int] = None,
     city_id: Optional[int] = None,
@@ -57,10 +59,12 @@ def search_services(
     db: Session = Depends(get_db),
     current_user: Optional[User] = Depends(get_current_user_optional),
 ):
+    start_total = time.perf_counter()
+
     query = db.query(Service).options(
         joinedload(Service.city),
         joinedload(Service.category),
-        joinedload(Service.partner)
+        joinedload(Service.partner).joinedload(PartnerProfile.user)
     ).join(PartnerProfile).filter(
         Service.is_active == True, 
         Service.is_deleted == False,
@@ -102,13 +106,32 @@ def search_services(
             search_query=q
         )
         
+    start_count = time.perf_counter()
     total = query.count()
+    count_ms = (time.perf_counter() - start_count) * 1000
+
+    start_query = time.perf_counter()
     services = query.offset((page - 1) * limit).limit(limit).all()
+    db_query_ms = (time.perf_counter() - start_query) * 1000
+
+    start_ser = time.perf_counter()
     results = [ServiceSchema.model_validate(s) for s in services]
     if not current_user:
         for s in results:
             if s.partner:
                 s.partner.phone = "HIDDEN_LOGIN_REQUIRED"
                 s.partner.email = "HIDDEN_LOGIN_REQUIRED"
+    serialize_ms = (time.perf_counter() - start_ser) * 1000
+
+    total_ms = (time.perf_counter() - start_total) * 1000
+
+    response.headers["Server-Timing"] = (
+        f"db_query;dur={db_query_ms:.1f};desc=\"DB Query\", "
+        f"count;dur={count_ms:.1f};desc=\"Count Query\", "
+        f"serialize;dur={serialize_ms:.1f};desc=\"Serialization\", "
+        f"total;dur={total_ms:.1f};desc=\"Total Server Time\""
+    )
+
     return {"items": results, "total": total}
+
 
