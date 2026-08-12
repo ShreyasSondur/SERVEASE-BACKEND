@@ -1,7 +1,8 @@
 from typing import List, Optional
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Request, BackgroundTasks
 from sqlalchemy.orm import Session, joinedload
 from app.api.dependencies import get_db, get_current_user_optional
+from app.db.session import SessionLocal
 from app.models.user import User, UserRole
 from app.models.business import Service
 from app.models.partner import PartnerProfile, PartnerStatus
@@ -11,9 +12,41 @@ from datetime import datetime, timezone
 
 router = APIRouter()
 
+def log_search_background(
+    user_id: Optional[int],
+    user_role: Optional[str],
+    username: Optional[str],
+    email: Optional[str],
+    phone: Optional[str],
+    emirate_id: Optional[int],
+    city_id: Optional[int],
+    category_id: Optional[int],
+    search_query: Optional[str]
+):
+    db = SessionLocal()
+    try:
+        search_log = SearchHistory(
+            user_id=user_id,
+            user_role=user_role,
+            username=username,
+            email=email,
+            phone=phone,
+            emirate_id=emirate_id,
+            city_id=city_id,
+            category_id=category_id,
+            search_query=search_query
+        )
+        db.add(search_log)
+        db.commit()
+    except Exception as e:
+        db.rollback()
+    finally:
+        db.close()
+
 @router.get("/", response_model=PaginatedServiceResponse)
 def search_services(
     request: Request,
+    background_tasks: BackgroundTasks,
     emirate_id: Optional[int] = None,
     city_id: Optional[int] = None,
     category_id: Optional[int] = None,
@@ -53,11 +86,13 @@ def search_services(
     else:
         query = query.order_by(Service.created_at.desc())
 
-    # Log the search in search history (skip admins)
+    # Log the search in search history asynchronously (skip admins)
     if not current_user or current_user.role != UserRole.ADMIN:
-        search_log = SearchHistory(
+        role_val = current_user.role.value if (current_user and hasattr(current_user.role, 'value')) else (str(current_user.role) if current_user else None)
+        background_tasks.add_task(
+            log_search_background,
             user_id=current_user.id if current_user else None,
-            user_role=current_user.role.value if (current_user and hasattr(current_user.role, 'value')) else (str(current_user.role) if current_user else None),
+            user_role=role_val,
             username=current_user.full_name if current_user else None,
             email=current_user.email if current_user else None,
             phone=current_user.phone_number if current_user else None,
@@ -66,8 +101,6 @@ def search_services(
             category_id=category_id,
             search_query=q
         )
-        db.add(search_log)
-        db.commit()
         
     total = query.count()
     services = query.offset((page - 1) * limit).limit(limit).all()
@@ -78,3 +111,4 @@ def search_services(
                 s.partner.phone = "HIDDEN_LOGIN_REQUIRED"
                 s.partner.email = "HIDDEN_LOGIN_REQUIRED"
     return {"items": results, "total": total}
+

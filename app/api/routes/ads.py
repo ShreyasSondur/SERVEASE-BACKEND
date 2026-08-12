@@ -1,3 +1,4 @@
+import time
 from typing import List
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
@@ -7,13 +8,22 @@ from app.schemas.ads import AdConfigResponse, AdConfigUpdate
 
 router = APIRouter()
 
+_ADS_CACHE = None
+_ADS_TIMESTAMP = 0
+_ADS_TTL = 300  # 5 minutes
+
 @router.get("/", response_model=List[AdConfigResponse])
 def get_ads(db: Session = Depends(get_db)):
     """
     Get all ad configurations.
     """
+    global _ADS_CACHE, _ADS_TIMESTAMP
+    if _ADS_CACHE is not None and (time.time() - _ADS_TIMESTAMP < _ADS_TTL):
+        return _ADS_CACHE
+
     ads = db.query(AdConfig).all()
-    # If no ads exist yet, return an empty list or create defaults. Let's return what we have.
+    _ADS_CACHE = ads
+    _ADS_TIMESTAMP = time.time()
     return ads
 
 @router.patch("/{position}", response_model=AdConfigResponse)
@@ -26,6 +36,9 @@ def update_ad(
     """
     Update an ad configuration by position (e.g. 'add1', 'add2').
     """
+    global _ADS_CACHE
+    _ADS_CACHE = None  # Invalidate cache
+
     ad = db.query(AdConfig).filter(AdConfig.position == position).first()
     
     if not ad:
@@ -45,3 +58,4 @@ def update_ad(
     db.commit()
     db.refresh(ad)
     return ad
+
