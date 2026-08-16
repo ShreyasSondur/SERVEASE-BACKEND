@@ -181,7 +181,7 @@ from fastapi.responses import RedirectResponse
 import secrets
 
 @router.get("/google/login")
-def google_login(prompt: str = None):
+def google_login(prompt: str = "select_account"):
     client_id = settings.GOOGLE_CLIENT_ID
     if not client_id:
         raise HTTPException(status_code=500, detail="Google OAuth not configured")
