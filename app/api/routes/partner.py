@@ -97,8 +97,8 @@ def create_partner_service(
     profile = db.query(PartnerProfile).filter(PartnerProfile.user_id == current_user.id).first()
     if not profile:
         raise HTTPException(status_code=404, detail="Partner profile not found.")
-    if profile.status != PartnerStatus.VERIFIED:
-        raise HTTPException(status_code=403, detail="Only verified partners can create services.")
+    if profile.status != PartnerStatus.VERIFIED or not profile.is_verified:
+        raise HTTPException(status_code=403, detail="Only verified partners approved by Admin can create services.")
         
     current_services_count = db.query(Service).filter(
         Service.partner_id == profile.id, 
@@ -174,8 +174,8 @@ def create_partner_deal(
     profile = db.query(PartnerProfile).filter(PartnerProfile.user_id == current_user.id).first()
     if not profile:
         raise HTTPException(status_code=404, detail="Partner profile not found.")
-    if profile.status != PartnerStatus.VERIFIED:
-        raise HTTPException(status_code=403, detail="Only verified partners can create deals.")
+    if profile.status != PartnerStatus.VERIFIED or not profile.is_verified:
+        raise HTTPException(status_code=403, detail="Only verified partners approved by Admin can create deals.")
         
     current_deals_count = db.query(Deal).filter(
         Deal.partner_id == profile.id, 
@@ -222,3 +222,69 @@ def delete_partner_deal(
     deal.is_deleted = True
     db.commit()
     return {"detail": "Deal deleted successfully."}
+
+@router.put("/services/{service_id}", response_model=ServiceSchema)
+def update_partner_service(
+    service_id: int,
+    service_in: ServiceCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_partner),
+):
+    profile = db.query(PartnerProfile).filter(PartnerProfile.user_id == current_user.id).first()
+    if not profile:
+        raise HTTPException(status_code=404, detail="Partner profile not found.")
+    if profile.status != PartnerStatus.VERIFIED or not profile.is_verified:
+        raise HTTPException(status_code=403, detail="Only verified partners can update services.")
+        
+    service = db.query(Service).filter(
+        Service.id == service_id, 
+        Service.partner_id == profile.id, 
+        Service.is_deleted == False
+    ).first()
+    if not service:
+        raise HTTPException(status_code=404, detail="Service not found.")
+        
+    service.category_id = service_in.category_id
+    service.city_id = service_in.city_id
+    service.title = service_in.title
+    service.description = service_in.description
+    service.images = service_in.images
+    service.emergency_service = service_in.emergency_service
+    service.provider_type = service_in.provider_type
+    
+    db.commit()
+    db.refresh(service)
+    return service
+
+@router.put("/deals/{deal_id}", response_model=DealSchema)
+def update_partner_deal(
+    deal_id: int,
+    deal_in: DealCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_partner),
+):
+    profile = db.query(PartnerProfile).filter(PartnerProfile.user_id == current_user.id).first()
+    if not profile:
+        raise HTTPException(status_code=404, detail="Partner profile not found.")
+    if profile.status != PartnerStatus.VERIFIED or not profile.is_verified:
+        raise HTTPException(status_code=403, detail="Only verified partners can update deals.")
+        
+    deal = db.query(Deal).filter(
+        Deal.id == deal_id, 
+        Deal.partner_id == profile.id, 
+        Deal.is_deleted == False
+    ).first()
+    if not deal:
+        raise HTTPException(status_code=404, detail="Deal not found.")
+        
+    deal.category_id = deal_in.category_id
+    deal.city_id = deal_in.city_id
+    deal.title = deal_in.title
+    deal.description = deal_in.description
+    deal.images = deal_in.images
+    deal.discount_desc = deal_in.discount_desc
+    deal.expiry_date = deal_in.expiry_date
+    
+    db.commit()
+    db.refresh(deal)
+    return deal

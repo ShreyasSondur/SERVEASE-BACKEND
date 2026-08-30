@@ -75,9 +75,19 @@ def get_current_active_partner(
     current_user: User = Depends(get_current_user),
 ) -> User:
     if current_user.role not in [UserRole.PARTNER, UserRole.ADMIN]:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN, detail="The user doesn't have enough privileges"
-        )
+        from app.models.partner import PartnerProfile
+        from app.db.session import SessionLocal
+        db = SessionLocal()
+        profile = db.query(PartnerProfile).filter(PartnerProfile.user_id == current_user.id).first()
+        if profile:
+            current_user.role = UserRole.PARTNER
+            db.query(User).filter(User.id == current_user.id).update({"role": UserRole.PARTNER})
+            db.commit()
+        db.close()
+        if not profile:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN, detail="The user doesn't have enough privileges"
+            )
     return current_user
 
 def get_current_active_mod(

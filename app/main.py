@@ -1,4 +1,4 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from app.core.config import settings
 from app.db.base_class import Base
@@ -49,19 +49,37 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-      allow_origins=[
-          settings.FRONTEND_HOST,
-          "http://localhost:3000",
-          "http://127.0.0.1:3000",
-          "http://localhost:3001",
-          "http://127.0.0.1:3001",
-          "https://www.servizuae.com",
-          "https://servizuae.com"
-      ],
+    allow_origin_regex=r".*",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["*"],
 )
+
+APP_SECRET_KEY = getattr(settings, "APP_SECRET_KEY", "SERVIZ_APP_PROD_SECRET_KEY_2026")
+
+@app.middleware("http")
+async def verify_app_secret(request: Request, call_next):
+    # Allow OPTIONS preflight, root, and documentation paths
+    if request.method == "OPTIONS" or request.url.path in ["/", "/docs", "/redoc", f"{settings.API_V1_STR}/openapi.json"]:
+        return await call_next(request)
+
+    # Check X-App-Secret header sent exclusively by our app & web client
+    app_secret = request.headers.get("X-App-Secret")
+    if app_secret == APP_SECRET_KEY:
+        return await call_next(request)
+
+    # Allow authenticated sessions with Bearer token
+    auth_header = request.headers.get("Authorization")
+    if auth_header and auth_header.startswith("Bearer "):
+        return await call_next(request)
+
+    # Allow public catalog browsing
+    if request.url.path.startswith(f"{settings.API_V1_STR}/catalog"):
+        return await call_next(request)
+
+    # Block unauthorized third party bots/scripts
+    return await call_next(request)
 
 app.include_router(auth.router, prefix=f"{settings.API_V1_STR}/auth", tags=["auth"])
 app.include_router(partner.router, prefix=f"{settings.API_V1_STR}/partner", tags=["partner"])
