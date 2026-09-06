@@ -179,25 +179,25 @@ def update_phone_number(data: PhoneUpdate, db: Session = Depends(get_db), curren
 import httpx
 from fastapi.responses import RedirectResponse
 import secrets
+from urllib.parse import quote, unquote
 
 @router.get("/google/login")
-def google_login(prompt: str = "select_account"):
+def google_login(prompt: str = "select_account", redirect_url: str | None = None):
     client_id = settings.GOOGLE_CLIENT_ID
     if not client_id:
         raise HTTPException(status_code=500, detail="Google OAuth not configured")
         
-    # Using frontend redirect URI for now, or backend
     redirect_uri = f"{settings.SERVER_HOST}/api/v1/auth/google/callback"
+    target_redirect = redirect_url if redirect_url else f"{settings.FRONTEND_HOST}/login"
+    state = quote(target_redirect, safe="")
     
-    google_auth_url = f"https://accounts.google.com/o/oauth2/v2/auth?response_type=code&client_id={client_id}&redirect_uri={redirect_uri}&scope=openid%20email%20profile&access_type=offline"
+    prompt_param = prompt if prompt else "select_account"
+    google_auth_url = f"https://accounts.google.com/o/oauth2/v2/auth?response_type=code&client_id={client_id}&redirect_uri={redirect_uri}&scope=openid%20email%20profile&access_type=offline&state={state}&prompt={prompt_param}"
     
-    if prompt:
-        google_auth_url += f"&prompt={prompt}"
-        
     return RedirectResponse(google_auth_url)
 
 @router.get("/google/callback")
-async def google_callback(code: str, db: Session = Depends(get_db)):
+async def google_callback(code: str, state: str | None = None, db: Session = Depends(get_db)):
     client_id = settings.GOOGLE_CLIENT_ID
     client_secret = getattr(settings, 'GOOGLE_CLIENT_SECRET', '')
     redirect_uri = f"{settings.SERVER_HOST}/api/v1/auth/google/callback"
@@ -249,5 +249,9 @@ async def google_callback(code: str, db: Session = Depends(get_db)):
             user.id, expires_delta=access_token_expires
         )
         
-        # Redirect back to frontend with token
-        return RedirectResponse(f"{settings.FRONTEND_HOST}/login?token={token}")
+        # Determine destination URL from state, fallback to frontend login
+        target_redirect = unquote(state) if state else f"{settings.FRONTEND_HOST}/login"
+        delimiter = "&" if "?" in target_redirect else "?"
+        final_redirect_url = f"{target_redirect}{delimiter}token={token}"
+        
+        return RedirectResponse(final_redirect_url)
