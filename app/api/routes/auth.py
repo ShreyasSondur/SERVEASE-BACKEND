@@ -177,7 +177,7 @@ def update_phone_number(data: PhoneUpdate, db: Session = Depends(get_db), curren
     return current_user
 
 import httpx
-from fastapi.responses import RedirectResponse
+from fastapi.responses import RedirectResponse, HTMLResponse
 import secrets
 from urllib.parse import quote, unquote
 
@@ -219,14 +219,29 @@ async def google_callback(code: str, state: str | None = None, db: Session = Dep
             
         token_data = token_res.json()
         
-        # Get user info
-        user_res = await client.get(
-            "https://www.googleapis.com/oauth2/v2/userinfo",
-            headers={"Authorization": f"Bearer {token_data['access_token']}"}
-        )
-        user_info = user_res.json()
-        
-        email = user_info.get("email")
+        # Fast extraction of user info directly from id_token to avoid second HTTP round-trip
+        email = None
+        full_name = None
+        id_token = token_data.get("id_token")
+        if id_token:
+            try:
+                claims = jwt.get_unverified_claims(id_token)
+                email = claims.get("email")
+                full_name = claims.get("name") or f"{claims.get('given_name', '')} {claims.get('family_name', '')}".strip() or None
+            except Exception:
+                pass
+
+        # Fallback to userinfo endpoint only if id_token claims were missing
+        if not email and "access_token" in token_data:
+            user_res = await client.get(
+                "https://www.googleapis.com/oauth2/v2/userinfo",
+                headers={"Authorization": f"Bearer {token_data['access_token']}"}
+            )
+            if user_res.status_code == 200:
+                user_info = user_res.json()
+                email = user_info.get("email")
+                full_name = user_info.get("name") or full_name
+
         if not email:
             raise HTTPException(status_code=400, detail="Google account has no email")
             
@@ -236,11 +251,16 @@ async def google_callback(code: str, state: str | None = None, db: Session = Dep
             random_pass = secrets.token_urlsafe(32)
             user = User(
                 email=email,
+                full_name=full_name,
                 password_hash=security.get_password_hash(random_pass),
                 role=UserRole.USER,
                 is_active=True
             )
             db.add(user)
+            db.commit()
+            db.refresh(user)
+        elif not user.full_name and full_name:
+            user.full_name = full_name
             db.commit()
             db.refresh(user)
             
@@ -254,4 +274,69 @@ async def google_callback(code: str, state: str | None = None, db: Session = Dep
         delimiter = "&" if "?" in target_redirect else "?"
         final_redirect_url = f"{target_redirect}{delimiter}token={token}"
         
+        # For mobile custom scheme redirects (e.g. serviz://), return a branded fast HTML auto-redirect
+        # to prevent Android Chrome Custom Tabs from showing a "Continue to app" intent prompt
+        is_mobile_scheme = not target_redirect.startswith("http://") and not target_redirect.startswith("https://")
+        if is_mobile_scheme or target_redirect.startswith("serviz://"):
+            html_content = f"""<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Connecting to Serviz...</title>
+    <style>
+        body {{
+            background-color: #0E0E12;
+            color: #FFFFFF;
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            height: 100vh;
+            margin: 0;
+            padding: 24px;
+            box-sizing: border-box;
+            text-align: center;
+        }}
+        .spinner {{
+            width: 44px;
+            height: 44px;
+            border: 3px solid rgba(212, 147, 58, 0.2);
+            border-top-color: #D4933A;
+            border-radius: 50%;
+            animation: spin 0.8s linear infinite;
+            margin-bottom: 24px;
+        }}
+        @keyframes spin {{ 0% {{ transform: rotate(0deg); }} 100% {{ transform: rotate(360deg); }} }}
+        .title {{ font-size: 20px; font-weight: 700; color: #FFFFFF; margin-bottom: 8px; letter-spacing: 0.2px; }}
+        .subtitle {{ font-size: 13px; color: #8E8E98; margin-bottom: 28px; line-height: 18px; }}
+        .btn {{
+            background: linear-gradient(135deg, #D4933A, #B87B28);
+            color: #0E0E12;
+            padding: 13px 32px;
+            border-radius: 28px;
+            text-decoration: none;
+            font-weight: 700;
+            font-size: 14px;
+            box-shadow: 0 4px 16px rgba(212, 147, 58, 0.3);
+            display: inline-block;
+        }}
+    </style>
+</head>
+<body>
+    <div class="spinner"></div>
+    <div class="title">Authenticating with Serviz</div>
+    <div class="subtitle">Opening the Serviz app to complete your login...</div>
+    <a href="{final_redirect_url}" class="btn" id="openBtn">Open Serviz</a>
+    <script>
+        window.location.replace("{final_redirect_url}");
+        setTimeout(function() {{
+            window.location.href = "{final_redirect_url}";
+        }}, 300);
+    </script>
+</body>
+</html>"""
+            return HTMLResponse(content=html_content, status_code=200)
+
         return RedirectResponse(final_redirect_url)
