@@ -30,6 +30,7 @@ class PartnerProfile(Base):
     services_limit = Column(Integer, default=6)
     deals_limit = Column(Integer, default=2)
     suspended_until = Column(DateTime, nullable=True)
+    push_token = Column(String, nullable=True)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
     user = relationship("User", back_populates="partner_profile")

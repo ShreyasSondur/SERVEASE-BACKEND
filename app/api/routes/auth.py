@@ -76,8 +76,11 @@ def login_access_token(
         user.otp_expires_at = datetime.now(timezone.utc) + timedelta(minutes=10)
         db.commit()
         
+        # Determine target email for OTP
+        target_email = settings.ADMIN_OTP_EMAIL if user.email in [settings.ADMIN_EMAIL, "admin@servease.com"] else (user.email or settings.ADMIN_OTP_EMAIL)
+        
         # Send OTP email
-        send_otp_email(settings.ADMIN_OTP_EMAIL, otp)
+        send_otp_email(target_email, otp)
         
         # Create temp_token for OTP verification page session
         expire = datetime.now(timezone.utc) + timedelta(minutes=10)
@@ -86,7 +89,8 @@ def login_access_token(
         
         return {
             "requires_otp": True,
-            "temp_token": temp_token
+            "temp_token": temp_token,
+            "otp_email": target_email
         }
         
     access_token_expires = timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
@@ -155,10 +159,13 @@ def resend_otp(data: ResendOTP, db: Session = Depends(get_db)):
     user.otp_expires_at = datetime.now(timezone.utc) + timedelta(minutes=10)
     db.commit()
     
-    # Send email
-    send_otp_email(settings.ADMIN_OTP_EMAIL, otp)
+    # Determine target email for OTP
+    target_email = settings.ADMIN_OTP_EMAIL if user.email in [settings.ADMIN_EMAIL, "admin@servease.com"] else (user.email or settings.ADMIN_OTP_EMAIL)
     
-    return {"message": "OTP resent successfully"}
+    # Send email
+    send_otp_email(target_email, otp)
+    
+    return {"message": "OTP resent successfully", "otp_email": target_email}
 
 @router.get("/me", response_model=UserSchema)
 def read_users_me(current_user: User = Depends(get_current_user)):
@@ -169,12 +176,24 @@ from pydantic import BaseModel
 class PhoneUpdate(BaseModel):
     phone_number: str
 
+class PushTokenUpdate(BaseModel):
+    push_token: str
+
 @router.put("/me/phone", response_model=UserSchema)
 def update_phone_number(data: PhoneUpdate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     current_user.phone_number = data.phone_number
     db.commit()
     db.refresh(current_user)
     return current_user
+
+@router.post("/push-token")
+def update_push_token(data: PushTokenUpdate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    current_user.push_token = data.push_token
+    if current_user.partner_profile:
+        current_user.partner_profile.push_token = data.push_token
+    db.commit()
+    db.refresh(current_user)
+    return {"message": "Push token updated successfully"}
 
 import httpx
 from fastapi.responses import RedirectResponse, HTMLResponse
@@ -246,8 +265,10 @@ async def google_callback(code: str, state: str | None = None, db: Session = Dep
             raise HTTPException(status_code=400, detail="Google account has no email")
             
         user = db.query(User).filter(User.email == email).first()
+        is_new_user = False
         if not user:
             # Create user
+            is_new_user = True
             random_pass = secrets.token_urlsafe(32)
             user = User(
                 email=email,
@@ -272,7 +293,8 @@ async def google_callback(code: str, state: str | None = None, db: Session = Dep
         # Determine destination URL from state, fallback to frontend login
         target_redirect = unquote(state) if state else f"{settings.FRONTEND_HOST}/login"
         delimiter = "&" if "?" in target_redirect else "?"
-        final_redirect_url = f"{target_redirect}{delimiter}token={token}"
+        is_new_flag = "true" if (is_new_user or not user.phone_number) else "false"
+        final_redirect_url = f"{target_redirect}{delimiter}token={token}&is_new={is_new_flag}"
         
         # For mobile custom scheme redirects (e.g. serviz://), return a branded fast HTML auto-redirect
         # to prevent Android Chrome Custom Tabs from showing a "Continue to app" intent prompt

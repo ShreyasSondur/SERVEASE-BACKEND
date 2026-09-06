@@ -33,8 +33,11 @@ def apply_for_partner(
         emirate_id_number=profile_in.emirate_id_number,
         business_name=profile_in.business_name,
         emirates_id_url=profile_in.emirates_id_url,
+        push_token=profile_in.push_token,
         status=PartnerStatus.PENDING
     )
+    if profile_in.push_token:
+        current_user.push_token = profile_in.push_token
     db.add(new_profile)
     db.commit()
     db.refresh(new_profile)

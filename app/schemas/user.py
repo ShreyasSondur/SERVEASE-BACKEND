@@ -7,6 +7,7 @@ class UserBase(BaseModel):
     email: EmailStr
     full_name: Optional[str] = None
     phone_number: Optional[str] = None
+    push_token: Optional[str] = None
     is_active: Optional[bool] = True
 
 class UserCreate(UserBase):

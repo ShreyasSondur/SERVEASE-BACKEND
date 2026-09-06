@@ -6,6 +6,7 @@ class Token(BaseModel):
     token_type: Optional[str] = None
     requires_otp: Optional[bool] = False
     temp_token: Optional[str] = None
+    otp_email: Optional[str] = None
 
 class TokenPayload(BaseModel):
     sub: Optional[str] = None

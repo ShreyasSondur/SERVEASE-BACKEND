@@ -7,6 +7,8 @@ from app.api.routes import auth, partner, services, deals, search, admin, catalo
 
 # Create database tables (For production, Alembic is recommended)
 Base.metadata.create_all(bind=engine)
+# Live reload trigger
+
 
 from contextlib import asynccontextmanager
 

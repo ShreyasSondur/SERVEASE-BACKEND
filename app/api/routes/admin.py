@@ -11,6 +11,11 @@ from app.models.analytics import SearchHistory
 from app.schemas.partner import PartnerProfile as PartnerProfileSchema
 from app.schemas.catalog import CategoryCreate, Category as CategorySchema, CityCreate, City as CitySchema, EmirateCreate
 
+import logging
+from app.services.push_notifications import send_expo_push_notification
+
+logger = logging.getLogger(__name__)
+
 router = APIRouter()
 
 # -----------------
@@ -68,6 +73,20 @@ def verify_partner(partner_id: int, db: Session = Depends(get_db), current_user:
     db.add(log)
     db.commit()
     
+    # Send remote Expo push notification to the partner's phone
+    token = (user.push_token if user and user.push_token else None) or partner.push_token
+    if token:
+        try:
+            send_expo_push_notification(
+                push_token=token,
+                title="Partner Verification Approved",
+                body="Your partner application has been verified by Serviz Administration. You now have full access to publish service listings and exclusive deals.",
+                data={"type": "partner_verified", "partner_id": partner.id},
+                channel_id="partner-alerts"
+            )
+        except Exception as e:
+            logger.error(f"Failed to dispatch partner verification push notification: {e}")
+            
     return partner
 
 @router.patch("/suspend/{partner_id}", response_model=PartnerProfileSchema)

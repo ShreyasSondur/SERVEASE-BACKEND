@@ -12,6 +12,7 @@ class PartnerProfileBase(BaseModel):
     emirate_id_number: str
     business_name: Optional[str] = None
     emirates_id_url: str
+    push_token: Optional[str] = None
 
 class PartnerProfileCreate(PartnerProfileBase):
     pass
