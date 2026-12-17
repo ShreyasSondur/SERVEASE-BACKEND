@@ -1,10 +1,12 @@
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import or_
 from sqlalchemy.orm import Session, joinedload
 from app.api.dependencies import get_db, get_current_active_partner, get_current_user_optional
 from app.models.user import User, UserRole
 from app.models.partner import PartnerProfile, PartnerStatus
 from app.models.business import Deal, Service
+from app.models.catalog import City, Category
 from app.schemas.business import Deal as DealSchema, DealCreate, DealUpdate, PaginatedDealResponse
 
 router = APIRouter()
@@ -23,7 +25,7 @@ def list_deals(
 ):
     # Join with PartnerProfile to ensure only verified partners' deals are shown
     query = db.query(Deal).options(
-        joinedload(Deal.city),
+        joinedload(Deal.city).joinedload(City.emirate),
         joinedload(Deal.category),
         joinedload(Deal.partner).joinedload(PartnerProfile.user)
     ).join(PartnerProfile).filter(
@@ -35,12 +37,19 @@ def list_deals(
     if city_id:
         query = query.filter(Deal.city_id == city_id)
     if emirate_id:
-        from app.models.catalog import City
         query = query.join(City, Deal.city_id == City.id).filter(City.emirate_id == emirate_id)
     if category_id:
         query = query.filter(Deal.category_id == category_id)
     if q:
-        query = query.filter(Deal.title.ilike(f"%{q}%"))
+        q_clean = q.strip()
+        if q_clean:
+            query = query.join(Category, Deal.category_id == Category.id).filter(
+                or_(
+                    Deal.title.ilike(f"%{q_clean}%"),
+                    Deal.description.ilike(f"%{q_clean}%"),
+                    Category.name.ilike(f"%{q_clean}%"),
+                )
+            )
 
     if sort == "alpha_asc":
         query = query.order_by(Deal.title.asc())
@@ -91,6 +100,11 @@ def create_deal(
     current_deals_count = db.query(Deal).filter(Deal.partner_id == profile.id, Deal.is_deleted == False).count()
     if current_deals_count >= profile.deals_limit:
         raise HTTPException(status_code=400, detail=f"Deal limit of {profile.deals_limit} reached.")
+
+    if not db.query(Category).filter(Category.id == deal_in.category_id).first():
+        raise HTTPException(status_code=400, detail="Selected service category does not exist.")
+    if not db.query(City).filter(City.id == deal_in.city_id).first():
+        raise HTTPException(status_code=400, detail="Selected area does not exist.")
         
     deal = Deal(
         partner_id=profile.id,
@@ -119,12 +133,17 @@ def update_deal(
     
     if not deal:
         raise HTTPException(status_code=404, detail="Deal not found.")
-    if deal.partner_id != profile.id and current_user.role != UserRole.ADMIN:
+    if current_user.role != UserRole.ADMIN and (not profile or deal.partner_id != profile.id):
         raise HTTPException(status_code=403, detail="Not enough privileges to update this deal.")
-    if profile.status in [PartnerStatus.SUSPENDED, PartnerStatus.BANNED]:
+    if profile and profile.status in [PartnerStatus.SUSPENDED, PartnerStatus.BANNED]:
         raise HTTPException(status_code=403, detail="Suspended or banned partners cannot modify deals.")
         
     update_data = deal_in.model_dump(exclude_unset=True)
+    if "category_id" in update_data and not db.query(Category).filter(Category.id == update_data["category_id"]).first():
+        raise HTTPException(status_code=400, detail="Selected service category does not exist.")
+    if "city_id" in update_data and not db.query(City).filter(City.id == update_data["city_id"]).first():
+        raise HTTPException(status_code=400, detail="Selected area does not exist.")
+
     for field, value in update_data.items():
         setattr(deal, field, value)
         
@@ -143,9 +162,9 @@ def delete_deal(
     
     if not deal:
         raise HTTPException(status_code=404, detail="Deal not found.")
-    if deal.partner_id != profile.id and current_user.role != UserRole.ADMIN:
+    if current_user.role != UserRole.ADMIN and (not profile or deal.partner_id != profile.id):
         raise HTTPException(status_code=403, detail="Not enough privileges to delete this deal.")
-    if profile.status in [PartnerStatus.SUSPENDED, PartnerStatus.BANNED]:
+    if profile and profile.status in [PartnerStatus.SUSPENDED, PartnerStatus.BANNED]:
         raise HTTPException(status_code=403, detail="Suspended or banned partners cannot modify deals.")
         
     deal.is_deleted = True
@@ -159,7 +178,7 @@ def get_deal(
     current_user: Optional[User] = Depends(get_current_user_optional)
 ):
     deal = db.query(Deal).options(
-        joinedload(Deal.city),
+        joinedload(Deal.city).joinedload(City.emirate),
         joinedload(Deal.category),
         joinedload(Deal.partner).joinedload(PartnerProfile.user)
     ).filter(Deal.id == deal_id, Deal.is_deleted == False).first()

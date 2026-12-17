@@ -5,6 +5,7 @@ from app.api.dependencies import get_db, get_current_active_partner, get_current
 from app.models.user import User, UserRole
 from app.models.partner import PartnerProfile, PartnerStatus
 from app.models.business import Service
+from app.models.catalog import City, Category
 from app.schemas.business import Service as ServiceSchema, ServiceCreate, ServiceUpdate
 
 router = APIRouter()
@@ -18,7 +19,7 @@ def list_services(
 ):
     # Join with PartnerProfile to ensure only verified partners' services are shown
     services = db.query(Service).options(
-        joinedload(Service.city),
+        joinedload(Service.city).joinedload(City.emirate),
         joinedload(Service.category),
         joinedload(Service.partner).joinedload(PartnerProfile.user)
     ).join(PartnerProfile).filter(
@@ -48,6 +49,11 @@ def create_service(
     current_services_count = db.query(Service).filter(Service.partner_id == profile.id, Service.is_deleted == False).count()
     if current_services_count >= profile.services_limit:
         raise HTTPException(status_code=400, detail=f"Service limit of {profile.services_limit} reached.")
+
+    if not db.query(Category).filter(Category.id == service_in.category_id).first():
+        raise HTTPException(status_code=400, detail="Selected service category does not exist.")
+    if not db.query(City).filter(City.id == service_in.city_id).first():
+        raise HTTPException(status_code=400, detail="Selected area does not exist.")
         
     service = Service(
         partner_id=profile.id,
@@ -76,12 +82,17 @@ def update_service(
     
     if not service:
         raise HTTPException(status_code=404, detail="Service not found.")
-    if service.partner_id != profile.id and current_user.role != UserRole.ADMIN:
+    if current_user.role != UserRole.ADMIN and (not profile or service.partner_id != profile.id):
         raise HTTPException(status_code=403, detail="Not enough privileges to update this service.")
-    if profile.status in [PartnerStatus.SUSPENDED, PartnerStatus.BANNED]:
+    if profile and profile.status in [PartnerStatus.SUSPENDED, PartnerStatus.BANNED]:
         raise HTTPException(status_code=403, detail="Suspended or banned partners cannot modify services.")
         
     update_data = service_in.model_dump(exclude_unset=True)
+    if "category_id" in update_data and not db.query(Category).filter(Category.id == update_data["category_id"]).first():
+        raise HTTPException(status_code=400, detail="Selected service category does not exist.")
+    if "city_id" in update_data and not db.query(City).filter(City.id == update_data["city_id"]).first():
+        raise HTTPException(status_code=400, detail="Selected area does not exist.")
+
     for field, value in update_data.items():
         setattr(service, field, value)
         
@@ -100,9 +111,9 @@ def delete_service(
     
     if not service:
         raise HTTPException(status_code=404, detail="Service not found.")
-    if service.partner_id != profile.id and current_user.role != UserRole.ADMIN:
+    if current_user.role != UserRole.ADMIN and (not profile or service.partner_id != profile.id):
         raise HTTPException(status_code=403, detail="Not enough privileges to delete this service.")
-    if profile.status in [PartnerStatus.SUSPENDED, PartnerStatus.BANNED]:
+    if profile and profile.status in [PartnerStatus.SUSPENDED, PartnerStatus.BANNED]:
         raise HTTPException(status_code=403, detail="Suspended or banned partners cannot modify services.")
         
     service.is_deleted = True
@@ -116,7 +127,7 @@ def get_service(
     current_user: Optional[User] = Depends(get_current_user_optional)
 ):
     service = db.query(Service).options(
-        joinedload(Service.city),
+        joinedload(Service.city).joinedload(City.emirate),
         joinedload(Service.category),
         joinedload(Service.partner).joinedload(PartnerProfile.user)
     ).filter(Service.id == service_id, Service.is_deleted == False).first()

@@ -1,11 +1,13 @@
 import time
 from typing import List, Optional
 from fastapi import APIRouter, Depends, Request, Response, BackgroundTasks
+from sqlalchemy import or_
 from sqlalchemy.orm import Session, joinedload
 from app.api.dependencies import get_db, get_current_user_optional
 from app.db.session import SessionLocal
 from app.models.user import User, UserRole
 from app.models.business import Service
+from app.models.catalog import City, Category
 from app.models.partner import PartnerProfile, PartnerStatus
 from app.schemas.business import Service as ServiceSchema, PaginatedServiceResponse
 from app.models.analytics import SearchHistory
@@ -62,7 +64,7 @@ def search_services(
     start_total = time.perf_counter()
 
     query = db.query(Service).options(
-        joinedload(Service.city),
+        joinedload(Service.city).joinedload(City.emirate),
         joinedload(Service.category),
         joinedload(Service.partner).joinedload(PartnerProfile.user)
     ).join(PartnerProfile).filter(
@@ -74,12 +76,19 @@ def search_services(
     if city_id:
         query = query.filter(Service.city_id == city_id)
     if emirate_id:
-        from app.models.catalog import City
         query = query.join(City, Service.city_id == City.id).filter(City.emirate_id == emirate_id)
     if category_id:
         query = query.filter(Service.category_id == category_id)
     if q:
-        query = query.filter(Service.title.ilike(f"%{q}%"))
+        q_clean = q.strip()
+        if q_clean:
+            query = query.join(Category, Service.category_id == Category.id).filter(
+                or_(
+                    Service.title.ilike(f"%{q_clean}%"),
+                    Service.description.ilike(f"%{q_clean}%"),
+                    Category.name.ilike(f"%{q_clean}%"),
+                )
+            )
 
     if sort == "alpha_asc":
         query = query.order_by(Service.title.asc())

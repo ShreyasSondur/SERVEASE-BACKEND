@@ -5,6 +5,7 @@ from app.api.dependencies import get_db, get_current_user, get_current_active_pa
 from app.models.user import User, UserRole
 from app.models.partner import PartnerProfile, PartnerStatus
 from app.models.business import Service, Deal
+from app.models.catalog import Category, City
 from app.schemas.partner import PartnerProfileCreate, PartnerProfileUpdate, PartnerProfile as PartnerProfileSchema
 from app.schemas.business import Service as ServiceSchema, ServiceCreate, Deal as DealSchema, DealCreate
 
@@ -85,9 +86,9 @@ def get_partner_services(
         raise HTTPException(status_code=404, detail="Partner profile not found.")
     
     services = db.query(Service).options(
-        joinedload(Service.city),
+        joinedload(Service.city).joinedload(City.emirate),
         joinedload(Service.category),
-        joinedload(Service.partner)
+        joinedload(Service.partner).joinedload(PartnerProfile.user)
     ).filter(Service.partner_id == profile.id, Service.is_deleted == False).all()
     return services
 
@@ -109,6 +110,11 @@ def create_partner_service(
     ).count()
     if current_services_count >= profile.services_limit:
         raise HTTPException(status_code=400, detail=f"Service limit of {profile.services_limit} reached.")
+
+    if not db.query(Category).filter(Category.id == service_in.category_id).first():
+        raise HTTPException(status_code=400, detail="Selected service category does not exist.")
+    if not db.query(City).filter(City.id == service_in.city_id).first():
+        raise HTTPException(status_code=400, detail="Selected area does not exist.")
         
     service = Service(
         partner_id=profile.id,
@@ -162,9 +168,9 @@ def get_partner_deals(
         raise HTTPException(status_code=404, detail="Partner profile not found.")
     
     deals = db.query(Deal).options(
-        joinedload(Deal.city),
+        joinedload(Deal.city).joinedload(City.emirate),
         joinedload(Deal.category),
-        joinedload(Deal.partner)
+        joinedload(Deal.partner).joinedload(PartnerProfile.user)
     ).filter(Deal.partner_id == profile.id, Deal.is_deleted == False).all()
     return deals
 
@@ -186,6 +192,11 @@ def create_partner_deal(
     ).count()
     if current_deals_count >= profile.deals_limit:
         raise HTTPException(status_code=400, detail=f"Deal limit of {profile.deals_limit} reached.")
+
+    if not db.query(Category).filter(Category.id == deal_in.category_id).first():
+        raise HTTPException(status_code=400, detail="Selected service category does not exist.")
+    if not db.query(City).filter(City.id == deal_in.city_id).first():
+        raise HTTPException(status_code=400, detail="Selected area does not exist.")
         
     deal = Deal(
         partner_id=profile.id,
@@ -246,6 +257,11 @@ def update_partner_service(
     ).first()
     if not service:
         raise HTTPException(status_code=404, detail="Service not found.")
+
+    if not db.query(Category).filter(Category.id == service_in.category_id).first():
+        raise HTTPException(status_code=400, detail="Selected service category does not exist.")
+    if not db.query(City).filter(City.id == service_in.city_id).first():
+        raise HTTPException(status_code=400, detail="Selected area does not exist.")
         
     service.category_id = service_in.category_id
     service.city_id = service_in.city_id
@@ -279,6 +295,11 @@ def update_partner_deal(
     ).first()
     if not deal:
         raise HTTPException(status_code=404, detail="Deal not found.")
+
+    if not db.query(Category).filter(Category.id == deal_in.category_id).first():
+        raise HTTPException(status_code=400, detail="Selected service category does not exist.")
+    if not db.query(City).filter(City.id == deal_in.city_id).first():
+        raise HTTPException(status_code=400, detail="Selected area does not exist.")
         
     deal.category_id = deal_in.category_id
     deal.city_id = deal_in.city_id

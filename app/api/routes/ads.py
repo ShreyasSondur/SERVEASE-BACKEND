@@ -19,14 +19,14 @@ def get_ads(response: Response, db: Session = Depends(get_db)):
     """
     start = time.perf_counter()
     global _ADS_CACHE, _ADS_TIMESTAMP
-    response.headers["Cache-Control"] = "public, max-age=3600, s-maxage=86400, stale-while-revalidate=86400"
+    response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
 
     if _ADS_CACHE is not None and (time.time() - _ADS_TIMESTAMP < _ADS_TTL):
         dur = (time.perf_counter() - start) * 1000
         response.headers["Server-Timing"] = f"cache;desc=\"Cache hit\", total;dur={dur:.2f};desc=\"Total Server Time\""
         return _ADS_CACHE
 
-    ads = db.query(AdConfig).all()
+    ads = [AdConfigResponse.model_validate(ad) for ad in db.query(AdConfig).all()]
     _ADS_CACHE = ads
     _ADS_TIMESTAMP = time.time()
     dur = (time.perf_counter() - start) * 1000

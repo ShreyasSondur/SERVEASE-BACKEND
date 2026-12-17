@@ -1,8 +1,10 @@
 from typing import List, Optional
 from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import func
 from sqlalchemy.orm import Session, joinedload
 from app.api.dependencies import get_db, get_current_active_admin, get_current_active_mod
+from app.api.routes.catalog import invalidate_catalog_cache
 from app.models.user import User, UserRole
 from app.models.partner import PartnerProfile, PartnerStatus
 from app.models.catalog import Category, City, Emirate
@@ -209,27 +211,56 @@ def ban_mod(mod_id: int, db: Session = Depends(get_db), current_admin: User = De
 # -----------------
 @router.post("/categories", response_model=CategorySchema)
 def add_category(cat: CategoryCreate, db: Session = Depends(get_db), current_admin: User = Depends(get_current_active_admin)):
-    db_cat = Category(name=cat.name, description=cat.description)
+    name = cat.name.strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="Service category name cannot be empty")
+    existing = db.query(Category).filter(func.lower(Category.name) == name.lower()).first()
+    if existing:
+        raise HTTPException(status_code=400, detail=f"Service category '{name}' already exists")
+
+    db_cat = Category(name=name, description=cat.description.strip() if cat.description else None)
     db.add(db_cat)
     db.commit()
     db.refresh(db_cat)
+    invalidate_catalog_cache()
     return db_cat
 
 @router.post("/emirates", response_model=dict)
 def add_emirate(emirate: EmirateCreate, db: Session = Depends(get_db), current_admin: User = Depends(get_current_active_admin)):
-    from app.models.catalog import Emirate
-    db_em = Emirate(name=emirate.name)
+    name = emirate.name.strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="Emirate name cannot be empty")
+    existing = db.query(Emirate).filter(func.lower(Emirate.name) == name.lower()).first()
+    if existing:
+        raise HTTPException(status_code=400, detail=f"Emirate '{name}' already exists")
+
+    db_em = Emirate(name=name)
     db.add(db_em)
     db.commit()
     db.refresh(db_em)
-    return {"id": db_em.id, "name": db_em.name}
+    invalidate_catalog_cache()
+    return {"id": db_em.id, "name": db_em.name, "is_visible": db_em.is_visible}
 
 @router.post("/cities", response_model=CitySchema)
 def add_city(city: CityCreate, db: Session = Depends(get_db), current_admin: User = Depends(get_current_active_admin)):
-    db_city = City(name=city.name, emirate_id=city.emirate_id)
+    name = city.name.strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="Area name cannot be empty")
+    emirate = db.query(Emirate).filter(Emirate.id == city.emirate_id).first()
+    if not emirate:
+        raise HTTPException(status_code=404, detail="Emirate not found")
+    existing = db.query(City).filter(
+        City.emirate_id == city.emirate_id,
+        func.lower(City.name) == name.lower()
+    ).first()
+    if existing:
+        raise HTTPException(status_code=400, detail=f"Area '{name}' already exists in {emirate.name}")
+
+    db_city = City(name=name, emirate_id=city.emirate_id)
     db.add(db_city)
     db.commit()
     db.refresh(db_city)
+    invalidate_catalog_cache()
     return db_city
 
 @router.delete("/categories/{category_id}", response_model=dict)
@@ -254,6 +285,7 @@ def delete_category(
     # Delete the category
     db.delete(category)
     db.commit()
+    invalidate_catalog_cache()
     
     # Log action
     log = ActivityLog(user_id=current_admin.id, action="DELETE_CATEGORY", description=f"Deleted category '{category.name}' (ID: {category_id})")
@@ -295,6 +327,7 @@ def delete_emirate(
     # Delete the emirate
     db.delete(emirate)
     db.commit()
+    invalidate_catalog_cache()
     
     # Log action
     log = ActivityLog(user_id=current_admin.id, action="DELETE_EMIRATE", description=f"Deleted emirate '{emirate.name}' (ID: {emirate_id})")
@@ -309,13 +342,13 @@ def toggle_emirate_visibility(
     db: Session = Depends(get_db),
     current_admin: User = Depends(get_current_active_admin)
 ):
-    from app.models.catalog import Emirate
     emirate = db.query(Emirate).filter(Emirate.id == emirate_id).first()
     if not emirate:
         raise HTTPException(status_code=404, detail="Emirate not found")
     emirate.is_visible = not emirate.is_visible
     db.commit()
     db.refresh(emirate)
+    invalidate_catalog_cache()
     
     # Log action
     log = ActivityLog(user_id=current_admin.id, action="TOGGLE_EMIRATE_VISIBILITY", description=f"Toggled visibility of emirate '{emirate.name}' (ID: {emirate_id}) to {emirate.is_visible}")
@@ -346,6 +379,7 @@ def delete_city(
     # Delete the city
     db.delete(city)
     db.commit()
+    invalidate_catalog_cache()
     
     # Log action
     log = ActivityLog(user_id=current_admin.id, action="DELETE_CITY", description=f"Deleted city '{city.name}' (ID: {city_id})")

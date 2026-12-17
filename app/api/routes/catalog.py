@@ -1,7 +1,7 @@
 import time
 from typing import List, Optional
 from fastapi import APIRouter, Depends, Response
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 from app.api.dependencies import get_db
 from app.models.catalog import Emirate, City, Category
 from app.schemas.catalog import Emirate as EmirateSchema, City as CitySchema, Category as CategorySchema
@@ -9,7 +9,7 @@ from app.schemas.catalog import Emirate as EmirateSchema, City as CitySchema, Ca
 router = APIRouter()
 
 _CACHE = {}
-_TTL = 3600  # 1 hour TTL in memory
+_TTL = 60  # Short 60s TTL as multi-worker fallback; invalidated immediately on admin edits
 
 def get_cached(key: str):
     if key in _CACHE:
@@ -21,8 +21,13 @@ def get_cached(key: str):
 def set_cached(key: str, val):
     _CACHE[key] = (val, time.time())
 
+def invalidate_catalog_cache():
+    _CACHE.clear()
+
 def set_response_headers(response: Response, is_hit: bool, duration_ms: float):
-    response.headers["Cache-Control"] = "public, max-age=3600, s-maxage=86400, stale-while-revalidate=86400"
+    # Prevent browser/CDN from serving stale catalog after admin updates
+    response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+    response.headers["Pragma"] = "no-cache"
     hit_str = "hit" if is_hit else "miss"
     response.headers["Server-Timing"] = f"cache;desc=\"Cache {hit_str}\", total;dur={duration_ms:.2f};desc=\"Total Server Time\""
 
@@ -39,7 +44,7 @@ def list_emirates(response: Response, include_hidden: bool = False, db: Session 
     query = db.query(Emirate)
     if not include_hidden:
         query = query.filter(Emirate.is_visible == True)
-    results = query.all()
+    results = [EmirateSchema.model_validate(e) for e in query.order_by(Emirate.id.asc()).all()]
     set_cached(cache_key, results)
     dur = (time.perf_counter() - start) * 1000
     set_response_headers(response, False, dur)
@@ -55,10 +60,10 @@ def list_cities(response: Response, emirate_id: Optional[int] = None, db: Sessio
         set_response_headers(response, True, dur)
         return cached
 
-    query = db.query(City)
+    query = db.query(City).options(joinedload(City.emirate))
     if emirate_id:
         query = query.filter(City.emirate_id == emirate_id)
-    results = query.all()
+    results = [CitySchema.model_validate(c) for c in query.order_by(City.name.asc()).all()]
     set_cached(cache_key, results)
     dur = (time.perf_counter() - start) * 1000
     set_response_headers(response, False, dur)
@@ -74,7 +79,7 @@ def list_categories(response: Response, db: Session = Depends(get_db)):
         set_response_headers(response, True, dur)
         return cached
 
-    results = db.query(Category).all()
+    results = [CategorySchema.model_validate(c) for c in db.query(Category).order_by(Category.name.asc()).all()]
     set_cached(cache_key, results)
     dur = (time.perf_counter() - start) * 1000
     set_response_headers(response, False, dur)
