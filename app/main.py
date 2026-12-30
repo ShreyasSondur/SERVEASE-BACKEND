@@ -1,5 +1,6 @@
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from app.core.config import settings
 from app.db.base_class import Base
 from app.db.session import engine
@@ -76,12 +77,18 @@ async def verify_app_secret(request: Request, call_next):
     if auth_header and auth_header.startswith("Bearer "):
         return await call_next(request)
 
-    # Allow public catalog browsing
-    if request.url.path.startswith(f"{settings.API_V1_STR}/catalog"):
+    # Allow public catalog browsing and Google OAuth browser redirects
+    if (
+        request.url.path.startswith(f"{settings.API_V1_STR}/catalog")
+        or request.url.path.startswith(f"{settings.API_V1_STR}/auth/google/")
+    ):
         return await call_next(request)
 
     # Block unauthorized third party bots/scripts
-    return await call_next(request)
+    return JSONResponse(
+        status_code=403,
+        content={"detail": "Forbidden: missing or invalid client credentials"},
+    )
 
 app.include_router(auth.router, prefix=f"{settings.API_V1_STR}/auth", tags=["auth"])
 app.include_router(partner.router, prefix=f"{settings.API_V1_STR}/partner", tags=["partner"])

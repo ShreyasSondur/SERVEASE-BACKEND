@@ -226,23 +226,30 @@ def test_partner_service_and_deal_visible_in_search_and_deals():
     )
     assert deal_res.status_code == 200
 
+    app_headers = {"X-App-Secret": "SERVIZ_APP_PROD_SECRET_KEY_2026"}
+
+    # Public routes require X-App-Secret when unauthenticated, while /catalog/* stays open
+    assert client.get("/api/v1/search/").status_code == 403
+    assert client.get("/api/v1/deals/").status_code == 403
+    assert client.get("/api/v1/catalog/services").status_code == 200
+
     # Search by category_id AND by q=category_name both find the service
-    by_cat = client.get(f"/api/v1/search/?category_id={cat['id']}")
+    by_cat = client.get(f"/api/v1/search/?category_id={cat['id']}", headers=app_headers)
     assert by_cat.status_code == 200
     assert by_cat.json()["total"] == 1
     assert by_cat.json()["items"][0]["title"] == "Aqua Care Experts"
 
-    by_q = client.get("/api/v1/search/?q=Pool Cleaning")
+    by_q = client.get("/api/v1/search/?q=Pool Cleaning", headers=app_headers)
     assert by_q.status_code == 200
     assert by_q.json()["total"] == 1
 
     # Deals by category_id AND by q=category_name both find the deal
-    deals_cat = client.get(f"/api/v1/deals/?category_id={cat['id']}")
+    deals_cat = client.get(f"/api/v1/deals/?category_id={cat['id']}", headers=app_headers)
     assert deals_cat.status_code == 200
     assert deals_cat.json()["total"] == 1
     assert deals_cat.json()["items"][0]["title"] == "Summer Villa Offer"
 
-    deals_q = client.get("/api/v1/deals/?q=Pool Cleaning")
+    deals_q = client.get("/api/v1/deals/?q=Pool Cleaning", headers=app_headers)
     assert deals_q.status_code == 200
     assert deals_q.json()["total"] == 1
 
@@ -254,3 +261,100 @@ def test_partner_service_and_deal_visible_in_search_and_deals():
     )
     assert admin_upd.status_code == 200
     assert admin_upd.json()["title"] == "Aqua Care Pro"
+
+    # Expired deals are excluded from public GET /deals/ and GET /deals/{id}
+    active_deal_id = deal_res.json()["id"]
+    expired_deal_res = client.post(
+        "/api/v1/partner/deals",
+        json={
+            "category_id": cat["id"],
+            "city_id": city["id"],
+            "title": "Expired Offer",
+            "description": "Already ended",
+            "images": ["https://example.com/expired.png"],
+            "discount_desc": "10% OFF",
+            "expiry_date": (datetime.now(timezone.utc) - timedelta(days=1)).isoformat(),
+        },
+        headers=partner_headers,
+    )
+    assert expired_deal_res.status_code == 200
+    expired_deal_id = expired_deal_res.json()["id"]
+
+    deals_after_expired = client.get("/api/v1/deals/", headers=app_headers)
+    assert deals_after_expired.status_code == 200
+    assert deals_after_expired.json()["total"] == 1
+    assert client.get(f"/api/v1/deals/{expired_deal_id}", headers=app_headers).status_code == 404
+    assert client.get(f"/api/v1/deals/{expired_deal_id}", headers=partner_headers).status_code == 200
+
+    # Inactive service is hidden from public GET /services/{id}
+    assert client.put(
+        f"/api/v1/services/{svc_id}",
+        json={"is_active": False},
+        headers=partner_headers,
+    ).status_code == 200
+    assert client.get(f"/api/v1/services/{svc_id}", headers=app_headers).status_code == 404
+    assert client.get(f"/api/v1/services/{svc_id}", headers=partner_headers).status_code == 200
+    assert client.put(
+        f"/api/v1/services/{svc_id}",
+        json={"is_active": True},
+        headers=partner_headers,
+    ).status_code == 200
+
+    # Suspended partner's listings are hidden publicly, and timed suspension auto-expires
+    from app.api.dependencies import get_db as dep_get_db
+    from app.models.partner import PartnerProfile as PartnerProfileModel, PartnerStatus as PartnerStatusEnum
+    from app.models.user import User as UserModel
+    from app.services.partner_status import utc_now_naive
+    from app.utils.email import send_otp_email
+    import os
+    import tempfile
+
+    session = next(app.dependency_overrides[dep_get_db]())
+    try:
+        p_obj = session.query(PartnerProfileModel).first()
+        partner_id = p_obj.id
+        partner_user_id = p_obj.user_id
+    finally:
+        session.close()
+
+    susp_res = client.patch(f"/api/v1/admin/suspend/{partner_id}?hours=2", headers=admin_headers)
+    assert susp_res.status_code == 200
+    assert client.get(f"/api/v1/services/{svc_id}", headers=app_headers).status_code == 404
+    assert client.get(f"/api/v1/deals/{active_deal_id}", headers=app_headers).status_code == 404
+
+    # Simulate expiry of timed suspension
+    session = next(app.dependency_overrides[dep_get_db]())
+    try:
+        p_obj = session.query(PartnerProfileModel).filter(PartnerProfileModel.id == partner_id).first()
+        p_obj.suspended_until = utc_now_naive() - timedelta(minutes=5)
+        session.commit()
+    finally:
+        session.close()
+
+    prof_res = client.get("/api/v1/partner/profile", headers=partner_headers)
+    assert prof_res.status_code == 200
+    assert prof_res.json()["status"] == PartnerStatusEnum.VERIFIED.value
+    assert prof_res.json()["is_verified"] is True
+    assert client.get(f"/api/v1/services/{svc_id}", headers=app_headers).status_code == 200
+    assert client.get(f"/api/v1/deals/{active_deal_id}", headers=app_headers).status_code == 200
+
+    # send_otp_email must not create otp_debug.txt
+    prev_cwd = os.getcwd()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        os.chdir(tmpdir)
+        try:
+            send_otp_email("admin@example.com", "123456")
+            assert not os.path.exists(os.path.join(tmpdir, "otp_debug.txt"))
+        finally:
+            os.chdir(prev_cwd)
+
+    # Banned user's existing JWT is immediately rejected with 403
+    session = next(app.dependency_overrides[dep_get_db]())
+    try:
+        u_obj = session.query(UserModel).filter(UserModel.id == partner_user_id).first()
+        u_obj.is_banned = True
+        session.commit()
+    finally:
+        session.close()
+
+    assert client.get("/api/v1/auth/me", headers=partner_headers).status_code == 403

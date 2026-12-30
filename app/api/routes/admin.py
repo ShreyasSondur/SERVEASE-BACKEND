@@ -15,6 +15,7 @@ from app.schemas.catalog import CategoryCreate, Category as CategorySchema, City
 
 import logging
 from app.services.push_notifications import send_expo_push_notification
+from app.services.partner_status import sync_partner_suspension, utc_now_naive
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +44,7 @@ def get_dashboard_stats(db: Session = Depends(get_db), current_user: User = Depe
 # -----------------
 @router.get("/partners", response_model=List[PartnerProfileSchema])
 def list_partners(skip: int = 0, limit: int = 100, db: Session = Depends(get_db), current_user: User = Depends(get_current_active_mod)):
+    sync_partner_suspension(db)
     partners = db.query(PartnerProfile).options(joinedload(PartnerProfile.user)).offset(skip).limit(limit).all()
     return partners
 
@@ -51,6 +53,7 @@ def get_partner(partner_id: int, db: Session = Depends(get_db), current_user: Us
     partner = db.query(PartnerProfile).filter(PartnerProfile.id == partner_id).first()
     if not partner:
         raise HTTPException(status_code=404, detail="Partner not found")
+    sync_partner_suspension(db, partner)
     return partner
 
 @router.patch("/verify/{partner_id}", response_model=PartnerProfileSchema)
@@ -61,6 +64,7 @@ def verify_partner(partner_id: int, db: Session = Depends(get_db), current_user:
         
     partner.status = PartnerStatus.VERIFIED
     partner.is_verified = True
+    partner.suspended_until = None
     
     # Update the user's role to PARTNER so they get dashboard access
     user = db.query(User).filter(User.id == partner.user_id).first()
@@ -107,7 +111,7 @@ def suspend_partner(
     partner.is_verified = False
     
     if hours > 0 or days > 0:
-        partner.suspended_until = datetime.now(timezone.utc) + timedelta(hours=hours, days=days)
+        partner.suspended_until = utc_now_naive() + timedelta(hours=hours, days=days)
     else:
         # Permanent suspension if no time specified
         partner.suspended_until = None

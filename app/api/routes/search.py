@@ -11,6 +11,7 @@ from app.models.catalog import City, Category
 from app.models.partner import PartnerProfile, PartnerStatus
 from app.schemas.business import Service as ServiceSchema, PaginatedServiceResponse
 from app.models.analytics import SearchHistory
+from app.services.partner_status import active_verified_partner_filter
 from datetime import datetime, timezone
 
 router = APIRouter()
@@ -70,7 +71,7 @@ def search_services(
     ).join(PartnerProfile).filter(
         Service.is_active == True, 
         Service.is_deleted == False,
-        PartnerProfile.status == PartnerStatus.VERIFIED
+        active_verified_partner_filter()
     )
     
     if city_id:

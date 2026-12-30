@@ -38,6 +38,8 @@ def get_current_user(
     user = db.query(User).filter(User.id == int(token_data.sub)).first()
     if user is None:
         raise credentials_exception
+    if user.is_banned:
+        raise HTTPException(status_code=403, detail="Account is banned")
     if not user.is_active:
         raise HTTPException(status_code=400, detail="Inactive user")
     return user
@@ -57,7 +59,7 @@ def get_current_user_optional(
         return None
     
     user = db.query(User).filter(User.id == int(token_data.sub)).first()
-    if user and user.is_active:
+    if user and user.is_active and not user.is_banned:
         return user
     return None
 

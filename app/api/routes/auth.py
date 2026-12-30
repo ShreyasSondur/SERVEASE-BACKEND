@@ -284,15 +284,23 @@ async def google_callback(code: str, state: str | None = None, db: Session = Dep
             user.full_name = full_name
             db.commit()
             db.refresh(user)
+
+        # Determine destination URL from state, fallback to frontend login
+        target_redirect = unquote(state) if state else f"{settings.FRONTEND_HOST}/login"
+        delimiter = "&" if "?" in target_redirect else "?"
+
+        if user.is_banned:
+            err_msg = quote("Account is banned")
+            return RedirectResponse(f"{target_redirect}{delimiter}error={err_msg}")
+        if not user.is_active:
+            err_msg = quote("Inactive user")
+            return RedirectResponse(f"{target_redirect}{delimiter}error={err_msg}")
             
         access_token_expires = timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
         token = security.create_access_token(
             user.id, expires_delta=access_token_expires
         )
         
-        # Determine destination URL from state, fallback to frontend login
-        target_redirect = unquote(state) if state else f"{settings.FRONTEND_HOST}/login"
-        delimiter = "&" if "?" in target_redirect else "?"
         is_new_flag = "true" if (is_new_user or not user.phone_number) else "false"
         final_redirect_url = f"{target_redirect}{delimiter}token={token}&is_new={is_new_flag}"
         

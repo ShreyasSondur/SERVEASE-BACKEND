@@ -150,12 +150,7 @@ Serviz Team
 """
 
     if not (settings.SMTP_HOST and settings.SMTP_USER and settings.SMTP_PASSWORD):
-        logger.warning("SMTP settings not fully configured. Printing OTP to console instead.")
-        print("\n=== [DEBUG] ADMIN OTP EMAIL ===")
-        print(f"To: {to_email}")
-        print(f"Subject: {subject}")
-        print(f"OTP: {otp_code}")
-        print("===============================\n")
+        logger.warning("SMTP settings not fully configured; OTP email could not be sent to %s.", to_email)
         return
 
     try:
@@ -185,30 +180,7 @@ Serviz Team
         server.sendmail(msg['From'], [to_email], msg.as_string())
         server.quit()
         logger.info(f"Successfully sent Admin OTP HTML email to {to_email}")
-        
-        # Print to console for development visibility
-        print(f"\n>>> [DEV] OTP CODE SENT TO {to_email}: {otp_code} <<<\n")
-        
-        # Write to local file for absolute reliability during testing
-        try:
-            with open("otp_debug.txt", "w") as f:
-                f.write(otp_code)
-        except Exception as write_err:
-            logger.error(f"Failed to write otp_debug.txt: {write_err}")
             
     except Exception as e:
-        logger.error(f"Failed to send Admin OTP email via SMTP: {e}")
-        # Print to console as fallback
-        print("\n=== [FALLBACK] ADMIN OTP EMAIL ===")
-        print(f"SMTP Error: {e}")
-        print(f"To: {to_email}")
-        print(f"OTP: {otp_code}")
-        print("==================================\n")
-        
-        # Write to local file for absolute reliability during testing
-        try:
-            with open("otp_debug.txt", "w") as f:
-                f.write(otp_code)
-        except Exception as write_err:
-            logger.error(f"Failed to write otp_debug.txt: {write_err}")
+        logger.error(f"Failed to send Admin OTP email via SMTP to {to_email}: {e}")
 

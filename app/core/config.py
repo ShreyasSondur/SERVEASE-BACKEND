@@ -10,6 +10,7 @@ class Settings(BaseSettings):
     
     # Security
     SECRET_KEY: str = os.getenv("SECRET_KEY", "super-secret-key-for-development")
+    APP_SECRET_KEY: str = os.getenv("APP_SECRET_KEY", "SERVIZ_APP_PROD_SECRET_KEY_2026")
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24 * 8  # 8 days
     

@@ -7,6 +7,11 @@ from app.models.partner import PartnerProfile, PartnerStatus
 from app.models.business import Service
 from app.models.catalog import City, Category
 from app.schemas.business import Service as ServiceSchema, ServiceCreate, ServiceUpdate
+from app.services.partner_status import (
+    active_verified_partner_filter,
+    is_partner_effectively_verified,
+    sync_partner_suspension,
+)
 
 router = APIRouter()
 
@@ -25,7 +30,7 @@ def list_services(
     ).join(PartnerProfile).filter(
         Service.is_active == True,
         Service.is_deleted == False,
-        PartnerProfile.status == PartnerStatus.VERIFIED
+        active_verified_partner_filter()
     ).offset(skip).limit(limit).all()
     
     results = [ServiceSchema.model_validate(s) for s in services]
@@ -43,6 +48,8 @@ def create_service(
     current_user: User = Depends(get_current_active_partner),
 ):
     profile = db.query(PartnerProfile).filter(PartnerProfile.user_id == current_user.id).first()
+    if profile:
+        sync_partner_suspension(db, profile)
     if not profile or profile.status != PartnerStatus.VERIFIED:
         raise HTTPException(status_code=403, detail="Only verified partners can create services.")
     
@@ -78,6 +85,8 @@ def update_service(
     current_user: User = Depends(get_current_active_partner),
 ):
     profile = db.query(PartnerProfile).filter(PartnerProfile.user_id == current_user.id).first()
+    if profile:
+        sync_partner_suspension(db, profile)
     service = db.query(Service).filter(Service.id == service_id, Service.is_deleted == False).first()
     
     if not service:
@@ -107,6 +116,8 @@ def delete_service(
     current_user: User = Depends(get_current_active_partner),
 ):
     profile = db.query(PartnerProfile).filter(PartnerProfile.user_id == current_user.id).first()
+    if profile:
+        sync_partner_suspension(db, profile)
     service = db.query(Service).filter(Service.id == service_id, Service.is_deleted == False).first()
     
     if not service:
@@ -133,6 +144,15 @@ def get_service(
     ).filter(Service.id == service_id, Service.is_deleted == False).first()
     if not service:
         raise HTTPException(status_code=404, detail="Service not found.")
+
+    is_public = service.is_active and is_partner_effectively_verified(service.partner)
+    if not is_public:
+        is_privileged = current_user and (
+            current_user.role in [UserRole.ADMIN, UserRole.MODERATOR]
+            or (service.partner and service.partner.user_id == current_user.id)
+        )
+        if not is_privileged:
+            raise HTTPException(status_code=404, detail="Service not found.")
         
     result = ServiceSchema.model_validate(service)
     if not current_user:

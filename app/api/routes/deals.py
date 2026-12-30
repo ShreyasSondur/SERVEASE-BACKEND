@@ -8,6 +8,12 @@ from app.models.partner import PartnerProfile, PartnerStatus
 from app.models.business import Deal, Service
 from app.models.catalog import City, Category
 from app.schemas.business import Deal as DealSchema, DealCreate, DealUpdate, PaginatedDealResponse
+from app.services.partner_status import (
+    active_verified_partner_filter,
+    is_partner_effectively_verified,
+    sync_partner_suspension,
+    utc_now_naive,
+)
 
 router = APIRouter()
 
@@ -23,7 +29,8 @@ def list_deals(
     db: Session = Depends(get_db),
     current_user: Optional[User] = Depends(get_current_user_optional),
 ):
-    # Join with PartnerProfile to ensure only verified partners' deals are shown
+    # Join with PartnerProfile to ensure only verified partners' active, non-expired deals are shown
+    now = utc_now_naive()
     query = db.query(Deal).options(
         joinedload(Deal.city).joinedload(City.emirate),
         joinedload(Deal.category),
@@ -31,7 +38,8 @@ def list_deals(
     ).join(PartnerProfile).filter(
         Deal.is_active == True,
         Deal.is_deleted == False,
-        PartnerProfile.status == PartnerStatus.VERIFIED
+        Deal.expiry_date >= now,
+        active_verified_partner_filter()
     )
 
     if city_id:
@@ -94,6 +102,8 @@ def create_deal(
     current_user: User = Depends(get_current_active_partner),
 ):
     profile = db.query(PartnerProfile).filter(PartnerProfile.user_id == current_user.id).first()
+    if profile:
+        sync_partner_suspension(db, profile)
     if not profile or profile.status != PartnerStatus.VERIFIED:
         raise HTTPException(status_code=403, detail="Only verified partners can create deals.")
     
@@ -129,6 +139,8 @@ def update_deal(
     current_user: User = Depends(get_current_active_partner),
 ):
     profile = db.query(PartnerProfile).filter(PartnerProfile.user_id == current_user.id).first()
+    if profile:
+        sync_partner_suspension(db, profile)
     deal = db.query(Deal).filter(Deal.id == deal_id, Deal.is_deleted == False).first()
     
     if not deal:
@@ -158,6 +170,8 @@ def delete_deal(
     current_user: User = Depends(get_current_active_partner),
 ):
     profile = db.query(PartnerProfile).filter(PartnerProfile.user_id == current_user.id).first()
+    if profile:
+        sync_partner_suspension(db, profile)
     deal = db.query(Deal).filter(Deal.id == deal_id, Deal.is_deleted == False).first()
     
     if not deal:
@@ -184,6 +198,20 @@ def get_deal(
     ).filter(Deal.id == deal_id, Deal.is_deleted == False).first()
     if not deal:
         raise HTTPException(status_code=404, detail="Deal not found.")
+
+    exp = deal.expiry_date.replace(tzinfo=None) if deal.expiry_date.tzinfo else deal.expiry_date
+    is_public = (
+        deal.is_active
+        and is_partner_effectively_verified(deal.partner)
+        and exp >= utc_now_naive()
+    )
+    if not is_public:
+        is_privileged = current_user and (
+            current_user.role in [UserRole.ADMIN, UserRole.MODERATOR]
+            or (deal.partner and deal.partner.user_id == current_user.id)
+        )
+        if not is_privileged:
+            raise HTTPException(status_code=404, detail="Deal not found.")
         
     result = DealSchema.model_validate(deal)
     if not current_user:

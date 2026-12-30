@@ -8,6 +8,7 @@ from app.models.business import Service, Deal
 from app.models.catalog import Category, City
 from app.schemas.partner import PartnerProfileCreate, PartnerProfileUpdate, PartnerProfile as PartnerProfileSchema
 from app.schemas.business import Service as ServiceSchema, ServiceCreate, Deal as DealSchema, DealCreate
+from app.services.partner_status import sync_partner_suspension
 
 router = APIRouter()
 
@@ -52,6 +53,7 @@ def get_partner_profile(
     profile = db.query(PartnerProfile).filter(PartnerProfile.user_id == current_user.id).first()
     if not profile:
         raise HTTPException(status_code=404, detail="Partner profile not found.")
+    sync_partner_suspension(db, profile)
     return profile
 
 @router.put("/profile", response_model=PartnerProfileSchema)
@@ -63,6 +65,7 @@ def update_partner_profile(
     profile = db.query(PartnerProfile).filter(PartnerProfile.user_id == current_user.id).first()
     if not profile:
         raise HTTPException(status_code=404, detail="Partner profile not found.")
+    sync_partner_suspension(db, profile)
     
     if profile_in.business_name:
         profile.business_name = profile_in.business_name
@@ -84,6 +87,7 @@ def get_partner_services(
     profile = db.query(PartnerProfile).filter(PartnerProfile.user_id == current_user.id).first()
     if not profile:
         raise HTTPException(status_code=404, detail="Partner profile not found.")
+    sync_partner_suspension(db, profile)
     
     services = db.query(Service).options(
         joinedload(Service.city).joinedload(City.emirate),
@@ -101,6 +105,7 @@ def create_partner_service(
     profile = db.query(PartnerProfile).filter(PartnerProfile.user_id == current_user.id).first()
     if not profile:
         raise HTTPException(status_code=404, detail="Partner profile not found.")
+    sync_partner_suspension(db, profile)
     if profile.status != PartnerStatus.VERIFIED or not profile.is_verified:
         raise HTTPException(status_code=403, detail="Only verified partners approved by Admin can create services.")
         
@@ -140,6 +145,7 @@ def delete_partner_service(
     profile = db.query(PartnerProfile).filter(PartnerProfile.user_id == current_user.id).first()
     if not profile:
         raise HTTPException(status_code=404, detail="Partner profile not found.")
+    sync_partner_suspension(db, profile)
     if profile.status in [PartnerStatus.SUSPENDED, PartnerStatus.BANNED]:
         raise HTTPException(status_code=403, detail="Suspended or banned partners cannot modify services.")
         
@@ -166,6 +172,7 @@ def get_partner_deals(
     profile = db.query(PartnerProfile).filter(PartnerProfile.user_id == current_user.id).first()
     if not profile:
         raise HTTPException(status_code=404, detail="Partner profile not found.")
+    sync_partner_suspension(db, profile)
     
     deals = db.query(Deal).options(
         joinedload(Deal.city).joinedload(City.emirate),
@@ -183,6 +190,7 @@ def create_partner_deal(
     profile = db.query(PartnerProfile).filter(PartnerProfile.user_id == current_user.id).first()
     if not profile:
         raise HTTPException(status_code=404, detail="Partner profile not found.")
+    sync_partner_suspension(db, profile)
     if profile.status != PartnerStatus.VERIFIED or not profile.is_verified:
         raise HTTPException(status_code=403, detail="Only verified partners approved by Admin can create deals.")
         
@@ -222,6 +230,7 @@ def delete_partner_deal(
     profile = db.query(PartnerProfile).filter(PartnerProfile.user_id == current_user.id).first()
     if not profile:
         raise HTTPException(status_code=404, detail="Partner profile not found.")
+    sync_partner_suspension(db, profile)
     if profile.status in [PartnerStatus.SUSPENDED, PartnerStatus.BANNED]:
         raise HTTPException(status_code=403, detail="Suspended or banned partners cannot modify deals.")
         
@@ -247,6 +256,7 @@ def update_partner_service(
     profile = db.query(PartnerProfile).filter(PartnerProfile.user_id == current_user.id).first()
     if not profile:
         raise HTTPException(status_code=404, detail="Partner profile not found.")
+    sync_partner_suspension(db, profile)
     if profile.status != PartnerStatus.VERIFIED or not profile.is_verified:
         raise HTTPException(status_code=403, detail="Only verified partners can update services.")
         
@@ -285,6 +295,7 @@ def update_partner_deal(
     profile = db.query(PartnerProfile).filter(PartnerProfile.user_id == current_user.id).first()
     if not profile:
         raise HTTPException(status_code=404, detail="Partner profile not found.")
+    sync_partner_suspension(db, profile)
     if profile.status != PartnerStatus.VERIFIED or not profile.is_verified:
         raise HTTPException(status_code=403, detail="Only verified partners can update deals.")
         
