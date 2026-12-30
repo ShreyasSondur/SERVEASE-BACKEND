@@ -1,18 +1,29 @@
 from datetime import timedelta
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, Form, HTTPException, status
 from fastapi.security import OAuth2PasswordRequestForm
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 from app.api.dependencies import get_db, get_current_user
 from app.core import security
 from app.core.config import settings
-from app.models.user import User, UserRole
+from app.models.user import User, UserRole, PasswordResetAttempt
 from app.schemas.user import UserCreate, User as UserSchema
-from app.schemas.token import Token, VerifyOTP, ResendOTP
+from app.schemas.token import (
+    Token,
+    VerifyOTP,
+    ResendOTP,
+    ForgotPasswordRequest,
+    ForgotPasswordVerifyOTP,
+    ResetPasswordRequest,
+)
 from jose import jwt
 from datetime import datetime, timezone
+import hashlib
+import hmac
 import random
 import string
-from app.utils.email import send_otp_email
+from app.services.partner_status import utc_now_naive
+from app.utils.email import send_otp_email, send_password_reset_otp_email
 
 router = APIRouter()
 
@@ -58,7 +69,9 @@ def create_user(user_in: UserCreate, db: Session = Depends(get_db)):
 
 @router.post("/login", response_model=Token)
 def login_access_token(
-    db: Session = Depends(get_db), form_data: OAuth2PasswordRequestForm = Depends()
+    db: Session = Depends(get_db),
+    form_data: OAuth2PasswordRequestForm = Depends(),
+    remember_me: bool = Form(True),
 ):
     user = db.query(User).filter(User.email == form_data.username).first()
     if not user or not security.verify_password(form_data.password, user.password_hash):
@@ -84,7 +97,12 @@ def login_access_token(
         
         # Create temp_token for OTP verification page session
         expire = datetime.now(timezone.utc) + timedelta(minutes=10)
-        to_encode = {"exp": expire, "sub": str(user.id), "type": "temp_otp"}
+        to_encode = {
+            "exp": expire,
+            "sub": str(user.id),
+            "type": "temp_otp",
+            "remember_me": remember_me,
+        }
         temp_token = jwt.encode(to_encode, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
         
         return {
@@ -93,7 +111,7 @@ def login_access_token(
             "otp_email": target_email
         }
         
-    access_token_expires = timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
+    access_token_expires = timedelta(days=30) if remember_me else timedelta(hours=12)
     return {
         "access_token": security.create_access_token(
             user.id, expires_delta=access_token_expires
@@ -109,6 +127,7 @@ def verify_otp(data: VerifyOTP, db: Session = Depends(get_db)):
         if token_type != "temp_otp":
             raise HTTPException(status_code=400, detail="Invalid token type")
         user_id = payload.get("sub")
+        remember_me = bool(payload.get("remember_me", True))
     except Exception:
         raise HTTPException(status_code=401, detail="Invalid or expired temporary session")
         
@@ -130,7 +149,7 @@ def verify_otp(data: VerifyOTP, db: Session = Depends(get_db)):
     user.otp_expires_at = None
     db.commit()
     
-    access_token_expires = timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
+    access_token_expires = timedelta(days=30) if remember_me else timedelta(hours=12)
     return {
         "access_token": security.create_access_token(
             user.id, expires_delta=access_token_expires
@@ -370,3 +389,195 @@ async def google_callback(code: str, state: str | None = None, db: Session = Dep
             return HTMLResponse(content=html_content, status_code=200)
 
         return RedirectResponse(final_redirect_url)
+
+
+MAX_PASSWORD_RESET_ATTEMPTS_24H = 5
+PASSWORD_RESET_OTP_EXPIRE_MINUTES = 10
+PASSWORD_RESET_TOKEN_EXPIRE_MINUTES = 15
+
+
+def _hash_reset_otp(user_id: int, otp: str) -> str:
+    return hashlib.sha256(f"{user_id}:{otp}:{settings.SECRET_KEY}".encode("utf-8")).hexdigest()
+
+
+def _recent_reset_attempt_count(db: Session, email: str, attempt_type: str) -> int:
+    window_start = utc_now_naive() - timedelta(hours=24)
+    return (
+        db.query(PasswordResetAttempt)
+        .filter(
+            PasswordResetAttempt.email == email,
+            PasswordResetAttempt.attempt_type == attempt_type,
+            PasswordResetAttempt.created_at >= window_start,
+        )
+        .count()
+    )
+
+
+@router.post("/forgot-password")
+def request_password_reset(data: ForgotPasswordRequest, db: Session = Depends(get_db)):
+    normalized_email = data.email.strip().lower()
+    recent_requests = _recent_reset_attempt_count(db, normalized_email, "request")
+    if recent_requests >= MAX_PASSWORD_RESET_ATTEMPTS_24H:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Maximum 5 password reset attempts allowed within 24 hours. Please try again later.",
+        )
+
+    db.add(
+        PasswordResetAttempt(
+            email=normalized_email,
+            attempt_type="request",
+            created_at=utc_now_naive(),
+        )
+    )
+    db.commit()
+
+    user = db.query(User).filter(func.lower(User.email) == normalized_email).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="No account found with this email address.")
+    if user.is_banned:
+        raise HTTPException(status_code=403, detail="Account is banned")
+    if not user.is_active:
+        raise HTTPException(status_code=400, detail="Inactive user")
+
+    otp = "".join(secrets.choice(string.digits) for _ in range(6))
+    user.reset_otp_code = _hash_reset_otp(user.id, otp)
+    user.reset_otp_expires_at = utc_now_naive() + timedelta(minutes=PASSWORD_RESET_OTP_EXPIRE_MINUTES)
+    db.commit()
+
+    send_password_reset_otp_email(user.email, otp, user.full_name)
+
+    attempts_remaining = max(0, MAX_PASSWORD_RESET_ATTEMPTS_24H - (recent_requests + 1))
+    return {
+        "message": f"A 6-digit verification code has been sent to {user.email}.",
+        "attempts_remaining": attempts_remaining,
+    }
+
+
+@router.post("/forgot-password/verify-otp")
+def verify_password_reset_otp(data: ForgotPasswordVerifyOTP, db: Session = Depends(get_db)):
+    normalized_email = data.email.strip().lower()
+    otp = data.otp.strip()
+
+    user = db.query(User).filter(func.lower(User.email) == normalized_email).first()
+
+    recent_failures = _recent_reset_attempt_count(db, normalized_email, "verify_fail")
+    if recent_failures >= MAX_PASSWORD_RESET_ATTEMPTS_24H:
+        if user:
+            user.reset_otp_code = None
+            user.reset_otp_expires_at = None
+            db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Maximum 5 failed verification attempts reached within 24 hours. Please try again later.",
+        )
+
+    if not user:
+        raise HTTPException(status_code=404, detail="No account found with this email address.")
+    if user.is_banned:
+        raise HTTPException(status_code=403, detail="Account is banned")
+    if not user.is_active:
+        raise HTTPException(status_code=400, detail="Inactive user")
+
+    if not user.reset_otp_code or not user.reset_otp_expires_at:
+        raise HTTPException(
+            status_code=400,
+            detail="No active password reset code found. Please request a new code.",
+        )
+
+    expires_at = (
+        user.reset_otp_expires_at.replace(tzinfo=None)
+        if user.reset_otp_expires_at.tzinfo
+        else user.reset_otp_expires_at
+    )
+    if expires_at < utc_now_naive():
+        user.reset_otp_code = None
+        user.reset_otp_expires_at = None
+        db.commit()
+        raise HTTPException(
+            status_code=400,
+            detail="Verification code has expired. Please request a new code.",
+        )
+
+    expected_hash = _hash_reset_otp(user.id, otp)
+    if len(otp) != 6 or not otp.isdigit() or not hmac.compare_digest(user.reset_otp_code, expected_hash):
+        db.add(
+            PasswordResetAttempt(
+                email=normalized_email,
+                attempt_type="verify_fail",
+                created_at=utc_now_naive(),
+            )
+        )
+        new_failures = recent_failures + 1
+        if new_failures >= MAX_PASSWORD_RESET_ATTEMPTS_24H:
+            user.reset_otp_code = None
+            user.reset_otp_expires_at = None
+            db.commit()
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Maximum 5 failed verification attempts reached within 24 hours. Please try again later.",
+            )
+        db.commit()
+        remaining = MAX_PASSWORD_RESET_ATTEMPTS_24H - new_failures
+        raise HTTPException(
+            status_code=400,
+            detail=f"Incorrect verification code. {remaining} attempt(s) remaining in 24 hours.",
+        )
+
+    expire = datetime.now(timezone.utc) + timedelta(minutes=PASSWORD_RESET_TOKEN_EXPIRE_MINUTES)
+    reset_token = jwt.encode(
+        {
+            "exp": expire,
+            "sub": str(user.id),
+            "type": "password_reset",
+            "sig": user.reset_otp_code[:16],
+        },
+        settings.SECRET_KEY,
+        algorithm=settings.ALGORITHM,
+    )
+    return {
+        "reset_token": reset_token,
+        "message": "Verification code confirmed. You may now set your new password.",
+    }
+
+
+@router.post("/forgot-password/reset")
+def complete_password_reset(data: ResetPasswordRequest, db: Session = Depends(get_db)):
+    if len(data.new_password) < 6:
+        raise HTTPException(status_code=400, detail="Password must be at least 6 characters long.")
+    if data.new_password != data.confirm_password:
+        raise HTTPException(status_code=400, detail="Passwords do not match.")
+
+    try:
+        payload = jwt.decode(data.reset_token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
+        if payload.get("type") != "password_reset":
+            raise HTTPException(status_code=400, detail="Invalid reset token.")
+        user_id = payload.get("sub")
+        sig = payload.get("sig") or ""
+        if not user_id or not sig:
+            raise HTTPException(status_code=400, detail="Invalid reset token.")
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=401, detail="Invalid or expired password reset session.")
+
+    user = db.query(User).filter(User.id == int(user_id)).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found.")
+    if user.is_banned:
+        raise HTTPException(status_code=403, detail="Account is banned")
+    if not user.is_active:
+        raise HTTPException(status_code=400, detail="Inactive user")
+
+    if not user.reset_otp_code or not hmac.compare_digest(user.reset_otp_code[:16], sig):
+        raise HTTPException(
+            status_code=400,
+            detail="This password reset session has already been used or invalidated.",
+        )
+
+    user.password_hash = security.get_password_hash(data.new_password)
+    user.reset_otp_code = None
+    user.reset_otp_expires_at = None
+    db.commit()
+
+    return {"message": "Password reset successfully. You can now log in with your new password."}

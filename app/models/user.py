@@ -23,9 +23,20 @@ class User(Base):
     is_banned = Column(Boolean, default=False)
     otp_code = Column(String, nullable=True)
     otp_expires_at = Column(DateTime, nullable=True)
+    reset_otp_code = Column(String, nullable=True)
+    reset_otp_expires_at = Column(DateTime, nullable=True)
     phone_number = Column(String, nullable=True)
     push_token = Column(String, nullable=True)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
     partner_profile = relationship("PartnerProfile", back_populates="user", uselist=False)
     activity_logs = relationship("ActivityLog", back_populates="user")
+
+
+class PasswordResetAttempt(Base):
+    __tablename__ = "password_reset_attempts"
+
+    id = Column(Integer, primary_key=True, index=True)
+    email = Column(String, index=True, nullable=False)
+    attempt_type = Column(String, nullable=False)  # "request" | "verify_fail"
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None), index=True)
