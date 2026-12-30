@@ -2,7 +2,7 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import or_
 from sqlalchemy.orm import Session, joinedload
-from app.api.dependencies import get_db, get_current_active_partner, get_current_user_optional
+from app.api.dependencies import get_db, get_current_active_partner, get_current_user
 from app.models.user import User, UserRole
 from app.models.partner import PartnerProfile, PartnerStatus
 from app.models.business import Deal, Service
@@ -27,7 +27,7 @@ def list_deals(
     q: str | None = None,
     sort: str | None = None,
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_current_user_optional),
+    current_user: User = Depends(get_current_user),
 ):
     # Join with PartnerProfile to ensure only verified partners' active, non-expired deals are shown
     now = utc_now_naive()
@@ -69,14 +69,14 @@ def list_deals(
         query = query.order_by(Deal.created_at.desc())
 
     # Log the search in search history (skip admins)
-    if not current_user or current_user.role != UserRole.ADMIN:
+    if current_user.role != UserRole.ADMIN:
         from app.models.analytics import SearchHistory
         search_log = SearchHistory(
-            user_id=current_user.id if current_user else None,
-            user_role=current_user.role.value if (current_user and hasattr(current_user.role, 'value')) else (str(current_user.role) if current_user else None),
-            username=current_user.full_name if current_user else None,
-            email=current_user.email if current_user else None,
-            phone=current_user.phone_number if current_user else None,
+            user_id=current_user.id,
+            user_role=current_user.role.value if hasattr(current_user.role, 'value') else str(current_user.role),
+            username=current_user.full_name,
+            email=current_user.email,
+            phone=current_user.phone_number,
             emirate_id=emirate_id,
             city_id=city_id,
             category_id=category_id,
@@ -88,11 +88,6 @@ def list_deals(
     total = query.count()
     deals = query.offset((page - 1) * limit).limit(limit).all()
     results = [DealSchema.model_validate(d) for d in deals]
-    if not current_user:
-        for d in results:
-            if d.partner:
-                d.partner.phone = "HIDDEN_LOGIN_REQUIRED"
-                d.partner.email = "HIDDEN_LOGIN_REQUIRED"
     return {"items": results, "total": total}
 
 @router.post("/", response_model=DealSchema)
@@ -189,7 +184,7 @@ def delete_deal(
 def get_deal(
     deal_id: int, 
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_current_user_optional)
+    current_user: User = Depends(get_current_user)
 ):
     deal = db.query(Deal).options(
         joinedload(Deal.city).joinedload(City.emirate),
@@ -206,16 +201,11 @@ def get_deal(
         and exp >= utc_now_naive()
     )
     if not is_public:
-        is_privileged = current_user and (
+        is_privileged = (
             current_user.role in [UserRole.ADMIN, UserRole.MODERATOR]
             or (deal.partner and deal.partner.user_id == current_user.id)
         )
         if not is_privileged:
             raise HTTPException(status_code=404, detail="Deal not found.")
         
-    result = DealSchema.model_validate(deal)
-    if not current_user:
-        if result.partner:
-            result.partner.phone = "HIDDEN_LOGIN_REQUIRED"
-            result.partner.email = "HIDDEN_LOGIN_REQUIRED"
-    return result
+    return DealSchema.model_validate(deal)

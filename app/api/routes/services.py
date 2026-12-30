@@ -1,7 +1,7 @@
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session, joinedload
-from app.api.dependencies import get_db, get_current_active_partner, get_current_user_optional
+from app.api.dependencies import get_db, get_current_active_partner, get_current_user
 from app.models.user import User, UserRole
 from app.models.partner import PartnerProfile, PartnerStatus
 from app.models.business import Service
@@ -20,7 +20,7 @@ def list_services(
     skip: int = 0, 
     limit: int = 100, 
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_current_user_optional)
+    current_user: User = Depends(get_current_user)
 ):
     # Join with PartnerProfile to ensure only verified partners' services are shown
     services = db.query(Service).options(
@@ -33,13 +33,7 @@ def list_services(
         active_verified_partner_filter()
     ).offset(skip).limit(limit).all()
     
-    results = [ServiceSchema.model_validate(s) for s in services]
-    if not current_user:
-        for s in results:
-            if s.partner:
-                s.partner.phone = "HIDDEN_LOGIN_REQUIRED"
-                s.partner.email = "HIDDEN_LOGIN_REQUIRED"
-    return results
+    return [ServiceSchema.model_validate(s) for s in services]
 
 @router.post("/", response_model=ServiceSchema)
 def create_service(
@@ -135,7 +129,7 @@ def delete_service(
 def get_service(
     service_id: int, 
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_current_user_optional)
+    current_user: User = Depends(get_current_user)
 ):
     service = db.query(Service).options(
         joinedload(Service.city).joinedload(City.emirate),
@@ -147,16 +141,11 @@ def get_service(
 
     is_public = service.is_active and is_partner_effectively_verified(service.partner)
     if not is_public:
-        is_privileged = current_user and (
+        is_privileged = (
             current_user.role in [UserRole.ADMIN, UserRole.MODERATOR]
             or (service.partner and service.partner.user_id == current_user.id)
         )
         if not is_privileged:
             raise HTTPException(status_code=404, detail="Service not found.")
         
-    result = ServiceSchema.model_validate(service)
-    if not current_user:
-        if result.partner:
-            result.partner.phone = "HIDDEN_LOGIN_REQUIRED"
-            result.partner.email = "HIDDEN_LOGIN_REQUIRED"
-    return result
+    return ServiceSchema.model_validate(service)
